@@ -51,8 +51,9 @@ struct MenuView: View {
             }
             .padding(.vertical, 4)
         }
-        .frame(maxHeight: 360)
-        .fixedSize(horizontal: false, vertical: model.apps.count < 9)
+        // The MenuBarExtra window sizes to its content, and a ScrollView has no
+        // ideal height, so give it an explicit one (rows are a fixed height).
+        .frame(height: min(CGFloat(max(model.apps.count, 1)) * AppRow.height + 8, 420))
     }
 
     private var actions: some View {
@@ -136,6 +137,7 @@ struct MenuView: View {
 }
 
 struct AppRow: View {
+    static let height: CGFloat = 36
     @EnvironmentObject var model: AppModel
     let app: RunningApp
 
@@ -181,7 +183,8 @@ struct AppRow: View {
                 Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.caption)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 4)
+        .padding(.horizontal, 12)
+        .frame(height: Self.height)
         .background(hovering ? Color.primary.opacity(0.07) : .clear)
         .contentShape(Rectangle())
         .onHover { inside in
