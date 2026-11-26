@@ -2,200 +2,250 @@ import SwiftUI
 
 struct MenuView: View {
     @EnvironmentObject var model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
+    static let width: CGFloat = 340
     private var verb: String { model.isForce ? "Force Quit" : "Quit" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
             header
+            if model.isForce { forceBanner.transition(.move(edge: .top).combined(with: .opacity)) }
             Divider()
             appList
             Divider()
+            if model.confirmingQuitAll {
+                confirmBar
+                Divider()
+            }
             actions
-            Divider()
-            footer
         }
-        .frame(width: 320)
-        .onAppear { model.refresh() }
+        .font(.system(size: 13))
+        .frame(width: Self.width)
+        .animation(.easeInOut(duration: 0.15), value: model.isForce)
+        .animation(.easeInOut(duration: 0.15), value: model.confirmingQuitAll)
     }
 
-    // MARK: Sections
+    // MARK: Header
 
     private var header: some View {
-        HStack {
-            Text("Running Apps").font(.headline)
-            Text("\(model.apps.count)")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
-            Spacer()
-            Toggle(isOn: $model.forceMode) {
-                Text("Force").font(.caption)
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            if model.searchText.isEmpty {
+                Text("Type to filter").foregroundStyle(.tertiary)
+            } else {
+                Text(model.searchText)
+                Button { model.searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
             }
-            .toggleStyle(.switch).controlSize(.mini)
-            .help("Force quit instead of asking apps to quit. Hold ⌥ to flip temporarily.")
+            Spacer()
+            Toggle(isOn: $model.forceMode) { Text("Force").font(.system(size: 11)) }
+                .toggleStyle(.switch).controlSize(.mini)
+                .help("Force quit instead of asking apps to quit. Hold ⌥ to flip temporarily.")
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.horizontal, 12).frame(height: 36)
+    }
+
+    private var forceBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text("Force Quit mode — apps won't be asked to save")
+            Spacer()
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .background(Color.red)
+    }
+
+    // MARK: List
+
+    private var listHeight: CGFloat {
+        let sections = model.sections
+        let rows = sections.reduce(0) { $0 + $1.apps.count }
+        let headers = sections.filter { $0.title != nil }.count
+        if rows == 0 && headers == 0 { return 60 }
+        return min(CGFloat(rows) * AppRow.height + CGFloat(headers) * SectionHeader.height + 10, 440)
     }
 
     private var appList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if model.apps.isEmpty {
-                    Text("No apps running").foregroundStyle(.secondary).padding()
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    let sections = model.sections
+                    if sections.isEmpty {
+                        Text(model.searchText.isEmpty ? "No apps running" : "No matches for “\(model.searchText)”")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                    }
+                    ForEach(sections) { section in
+                        if let title = section.title {
+                            SectionHeader(section: section, title: title)
+                        }
+                        ForEach(section.apps) { app in
+                            AppRow(app: app)
+                                .id(app.id)
+                                .transition(.asymmetric(insertion: .opacity,
+                                                        removal: .move(edge: .leading).combined(with: .opacity)))
+                        }
+                    }
                 }
-                ForEach(model.apps) { app in
-                    AppRow(app: app)
-                }
+                .padding(.vertical, 5)
             }
-            .padding(.vertical, 4)
+            .frame(height: listHeight)
+            .onChange(of: model.cursor) { _, pid in
+                if let pid { withAnimation { proxy.scrollTo(pid) } }
+            }
         }
-        // The MenuBarExtra window sizes to its content, and a ScrollView has no
-        // ideal height, so give it an explicit one (rows are a fixed height).
-        .frame(height: min(CGFloat(max(model.apps.count, 1)) * AppRow.height + 8, 420))
+    }
+
+    // MARK: Confirm + actions
+
+    private var confirmBar: some View {
+        let targets = model.quitAllTargets
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("\(verb) these \(targets.count) apps?").font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 4) {
+                ForEach(targets.prefix(12)) { app in
+                    if let icon = app.icon {
+                        Image(nsImage: icon).resizable().interpolation(.high).frame(width: 20, height: 20).help(app.name)
+                    }
+                }
+                if targets.count > 12 { Text("+\(targets.count - 12)").font(.caption).foregroundStyle(.secondary) }
+            }
+            Text("Press Return to confirm, Esc to cancel").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04))
     }
 
     private var actions: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Button {
-                    model.quitSelected(force: model.isForce)
-                } label: {
-                    Text(model.selection.isEmpty ? "\(verb) Selected" : "\(verb) \(model.selection.count) Selected")
-                        .frame(maxWidth: .infinity)
+                if model.confirmingQuitAll {
+                    Button { model.confirmingQuitAll = false } label: {
+                        Text("Cancel").frame(maxWidth: 80)
+                    }
+                    .controlSize(.large)
                 }
-                .disabled(model.selection.isEmpty)
-
-                Button {
-                    if model.confirmQuitAll { model.confirmingQuitAll = true } else { model.quitAll(force: model.isForce) }
-                } label: {
-                    Text("\(verb) All").frame(maxWidth: .infinity)
+                Button { model.primaryAction() } label: {
+                    Text(model.primaryTitle).lineLimit(1).frame(maxWidth: .infinity)
                 }
-                .tint(model.isForce ? .red : .accentColor)
                 .buttonStyle(.borderedProminent)
-                .disabled(model.quitAllTargets.isEmpty)
+                .tint(model.isForce ? .red : .accentColor)
+                .controlSize(.large)
+                .disabled(!model.primaryEnabled)
+
+                moreMenu
             }
-            HStack(spacing: 6) {
-                Button { model.quitOthers(force: model.isForce) } label: {
-                    Text("\(verb) Others").frame(maxWidth: .infinity)
-                }
-                .help("Quit everything except the frontmost app")
-                Button { model.hideOthers() } label: {
-                    Text("Hide Others").frame(maxWidth: .infinity)
-                }
-            }
-            if model.confirmingQuitAll {
-                confirmBar
-            }
+            Text("↑↓ select  ·  ⏎ quit  ·  ⌥ force  ·  type to filter")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
-        .controlSize(.regular)
-        .padding(12)
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
     }
 
-    private var confirmBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(verb) \(model.quitAllTargets.count) apps?")
-                .font(.callout.weight(.semibold))
-            Text(model.quitAllTargets.map(\.name).joined(separator: ", "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(3)
-            HStack {
+    private var moreMenu: some View {
+        Menu {
+            Button("\(verb) Others") { model.quitOthers(force: model.isForce) }
+            Button("Hide Others") { model.hideOthers() }
+            Divider()
+            Button("Select All") { model.selectAll() }
+            Button("Clear Selection") { model.selection = [] }.disabled(model.selection.isEmpty)
+            Divider()
+            Button("Settings…") { model.openSettings(0) }
+            Button("About QuitBar") { model.openSettings(3) }
+            Divider()
+            Button("Quit QuitBar") { NSApp.terminate(nil) }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 16))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More actions")
+    }
+}
+
+struct SectionHeader: View {
+    @EnvironmentObject var model: AppModel
+    static let height: CGFloat = 24
+    let section: AppSection
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title.uppercased())
+            if section.collapsible {
+                Text("\(section.total)").foregroundStyle(.tertiary)
                 Spacer()
-                Button("Cancel") { model.confirmingQuitAll = false }
-                Button("\(verb) All") {
-                    model.confirmingQuitAll = false
-                    model.quitAll(force: model.isForce)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(model.isForce ? .red : .accentColor)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(8)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var footer: some View {
-        HStack {
-            if model.autoQuitEnabled {
-                Label("Auto Quit: \(model.autoQuitMinutes) min", systemImage: "timer")
-                    .font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(section.apps.isEmpty ? 0 : 90))
             } else {
-                Text("⌥ toggles Force Quit").font(.caption).foregroundStyle(.secondary)
+                Spacer()
             }
-            Spacer()
-            Button {
-                openWindow(id: "settings")
-                NSApp.activate(ignoringOtherApps: true)
-            } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.borderless).help("Settings")
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                .buttonStyle(.borderless).help("Quit QuitBar")
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .frame(height: Self.height - 2, alignment: .bottom)
+        .padding(.bottom, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard section.collapsible else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { model.backgroundExpanded.toggle() }
+        }
     }
 }
 
 struct AppRow: View {
-    static let height: CGFloat = 36
     @EnvironmentObject var model: AppModel
+    static let height: CGFloat = 28
     let app: RunningApp
 
-    private var hovering: Bool { model.hoveredPID == app.id }
     private var selected: Bool { model.selection.contains(app.id) }
+    private var hovering: Bool { model.hoveredPID == app.id }
     private var excluded: Bool { model.isExcluded(app) }
+    private var hasCursor: Bool { model.cursor == app.id }
+    private var secondary: Color { selected ? .white.opacity(0.8) : .secondary }
 
     var body: some View {
         HStack(spacing: 8) {
-            Toggle("", isOn: Binding(
-                get: { selected },
-                set: { on in
-                    if on { model.selection.insert(app.id) } else { model.selection.remove(app.id) }
-                }
-            ))
-            .labelsHidden().toggleStyle(.checkbox)
-
             if let icon = app.icon {
-                Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                Image(nsImage: icon).resizable().interpolation(.high)
+                    .frame(width: 20, height: 20)
+                    .opacity(excluded ? 0.55 : 1)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(app.name).lineLimit(1)
-                    .foregroundStyle(excluded ? .secondary : .primary)
-                subtitle
+            Text(app.name)
+                .lineLimit(1)
+                .foregroundStyle(selected ? Color.white : (excluded ? Color.secondary : Color.primary))
+            if app.isHidden {
+                Circle().fill(secondary).frame(width: 5, height: 5).help("Hidden")
             }
             Spacer(minLength: 4)
-
-            if hovering {
-                Button { model.toggleExcluded(app) } label: {
-                    Image(systemName: excluded ? "lock.fill" : "lock.open")
-                }
-                .buttonStyle(.borderless)
-                .help(excluded ? "Excluded from Quit All / Auto Quit — click to include" : "Exclude from Quit All / Auto Quit")
-                .disabled(app.bundleID == nil)
-
-                Button { model.quit([app.id], force: model.isForce) } label: {
-                    Image(systemName: model.isForce ? "xmark.octagon.fill" : "xmark.circle.fill")
-                        .foregroundStyle(model.isForce ? .red : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .help(model.isForce ? "Force Quit \(app.name)" : "Quit \(app.name)")
-            } else if excluded {
-                Image(systemName: "lock.fill").foregroundStyle(.secondary).font(.caption)
-            }
+            trailing
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
+        .frame(height: Self.height - 2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(selected ? Color.accentColor : (hovering ? Color.primary.opacity(0.08) : .clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(hasCursor && !selected ? 0.6 : 0), lineWidth: 1)
+        )
+        .padding(.horizontal, 6)
         .frame(height: Self.height)
-        .background(hovering ? Color.primary.opacity(0.07) : .clear)
         .contentShape(Rectangle())
         .onHover { inside in
             if inside { model.hoveredPID = app.id } else if model.hoveredPID == app.id { model.hoveredPID = nil }
         }
-        .onTapGesture(count: 2) { model.activate(app) }
-        .onTapGesture {
-            if selected { model.selection.remove(app.id) } else { model.selection.insert(app.id) }
-        }
+        .onTapGesture { model.click(app.id, modifiers: NSEvent.modifierFlags) }
         .contextMenu {
-            Button("Show") { model.activate(app) }
+            Button("Switch to \(app.name)") { model.activate(app) }
+            Divider()
             Button("Quit") { model.quit([app.id], force: false) }
             Button("Force Quit") { model.quit([app.id], force: true) }
             Divider()
@@ -204,20 +254,45 @@ struct AppRow: View {
         }
     }
 
-    @ViewBuilder private var subtitle: some View {
-        let parts: [String] = [
-            app.isActive ? "Active" : "Idle \(Self.idle(app.lastActive))",
-            app.isBackground ? "Background" : nil,
-            app.isHidden ? "Hidden" : nil,
-        ].compactMap { $0 }
-        Text(parts.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
+    @ViewBuilder private var trailing: some View {
+        let status = model.quitStatus(app.id)
+        if status.stuck {
+            Text("Not responding").font(.system(size: 11)).foregroundStyle(selected ? .white : .orange)
+            Button("Force Quit") { model.quit([app.id], force: true) }
+                .controlSize(.mini).tint(.red).buttonStyle(.borderedProminent)
+        } else if status.pending {
+            ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 16, height: 16)
+        } else if hovering {
+            Text(detail).font(.system(size: 11)).foregroundStyle(secondary).lineLimit(1)
+            Button { model.toggleExcluded(app) } label: {
+                Image(systemName: excluded ? "lock.fill" : "lock.open")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(secondary)
+            .help(excluded ? "Excluded from Quit All and Auto Quit. Click to include." : "Exclude from Quit All and Auto Quit")
+            .disabled(app.bundleID == nil)
+
+            Button { model.quit([app.id], force: model.isForce) } label: {
+                Image(systemName: model.isForce ? "xmark.octagon.fill" : "xmark.circle.fill")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(model.isForce ? (selected ? .white : .red) : secondary)
+            .help("\(model.isForce ? "Force Quit" : "Quit") \(app.name)")
+        } else if excluded {
+            Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(secondary)
+        } else if model.autoQuitEnabled && !app.isCurrent && !app.isBackground {
+            Text(AppModel.idleString(since: app.lastActive, now: model.tick))
+                .font(.system(size: 11).monospacedDigit()).foregroundStyle(secondary)
+                .help("Time since last used")
+        }
     }
 
-    static func idle(_ date: Date) -> String {
-        let s = Int(Date().timeIntervalSince(date))
-        if s < 60 { return "<1m" }
-        if s < 3600 { return "\(s / 60)m" }
-        if s < 86400 { return "\(s / 3600)h \(s % 3600 / 60)m" }
-        return "\(s / 86400)d"
+    private var detail: String {
+        var parts: [String] = []
+        if app.isHidden { parts.append("Hidden") }
+        if !app.isCurrent && !app.isBackground {
+            parts.append("idle \(AppModel.idleString(since: app.lastActive, now: model.tick))")
+        }
+        return parts.joined(separator: " · ")
     }
 }
